@@ -1,0 +1,294 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                  String               @id @default(cuid())
+  fullName            String               @map("full_name")
+  email               String               @unique
+  hashedPassword      String               @map("hashed_password")
+  phoneNumber         String?              @map("phone_number")
+  role                String               @default("user")
+  dpdpConsentAt       DateTime?            @map("dpdp_consent_at")
+  createdAt           DateTime             @default(now()) @map("created_at")
+  updatedAt           DateTime             @updatedAt @map("updated_at")
+
+  profile             UserProfile?
+  searchHistories     SearchHistory[]
+  savedHotels         SavedHotel[]
+  bookingReferrals    BookingReferral[]
+  aiRecommendations   AIRecommendation[]
+  aiConversations     AIConversation[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@index([email])
+  @@map("users")
+}
+
+model UserProfile {
+  id                    String   @id @default(cuid())
+  userId                String   @unique @map("user_id")
+  preferredCurrency     String   @default("INR") @map("preferred_currency")
+  preferredDestinations Json     @default("[]") @map("preferred_destinations")
+  travelPreferences     Json     @default("{}") @map("travel_preferences")
+  budgetPreferences     Json     @default("{}") @map("budget_preferences")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_profiles")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(cuid())
+  userId    String    @map("user_id")
+  tokenHash String    @unique @map("token_hash")
+  expiresAt DateTime  @map("expires_at")
+  usedAt    DateTime? @map("used_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@map("password_reset_tokens")
+}
+
+model Hotel {
+  id                   String                @id @map("internal_hotel_id")
+  providerId           String                @map("provider_id")
+  providerHotelId      String                @map("provider_hotel_id")
+  hotelName            String                @map("hotel_name")
+  propertyType         String                @default("hotel") @map("property_type")
+  accommodationTypeCode String?              @map("accommodation_type_code")
+  address              String
+  city                 String
+  state                String?
+  country              String                @default("India")
+  latitude             Float?
+  longitude            Float?
+  description          String?
+  amenities            Json                  @default("[]")
+  images               Json                  @default("[]")
+  rating               Float?
+  ratingSource         String?               @map("rating_source")
+  providerSources      Json                  @default("[]") @map("provider_sources")
+  contentUpdatedAt     DateTime?             @map("content_updated_at")
+  createdAt            DateTime              @default(now()) @map("created_at")
+  updatedAt            DateTime              @updatedAt @map("updated_at")
+
+  offers               HotelPrice[]
+  providerMappings     ProviderPropertyMap[]
+  savedBy              SavedHotel[]
+  bookingReferrals     BookingReferral[]
+
+  @@unique([providerId, providerHotelId])
+  @@index([city, country])
+  @@index([propertyType])
+  @@index([rating])
+  @@map("hotels")
+}
+
+model ProviderPropertyMap {
+  id                    String   @id @default(cuid())
+  hotelId               String   @map("hotel_id")
+  providerId            String   @map("provider_id")
+  providerHotelId       String   @map("provider_hotel_id")
+  accommodationTypeCode String?  @map("accommodation_type_code")
+  verifiedAt            DateTime @default(now()) @map("verified_at")
+
+  hotel                 Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, providerHotelId])
+  @@index([hotelId])
+  @@map("provider_property_maps")
+}
+
+model HotelPrice {
+  id                 String   @id @default(cuid())
+  hotelId            String   @map("hotel_id")
+  providerId         String   @map("provider_id")
+  providerHotelId    String   @map("provider_hotel_id")
+  offerId            String?  @map("offer_id")
+  roomType           String   @map("room_type")
+  boardCode          String?  @map("board_code")
+  boardType          String?  @map("board_type")
+  rateType           String?  @map("rate_type")
+  checkIn            DateTime @map("check_in")
+  checkOut           DateTime @map("check_out")
+  guestCount         Int      @default(2) @map("guest_count")
+  roomCount          Int      @default(1) @map("room_count")
+  basePrice          Float    @map("base_price")
+  taxes              Float    @default(0)
+  totalPrice         Float    @map("total_price")
+  currency           String   @default("INR")
+  normalizedTotalInr Int      @map("normalized_total_inr")
+  cancellationPolicy String   @map("cancellation_policy")
+  availabilityStatus String   @map("availability_status")
+  offerTimestamp     DateTime @default(now()) @map("offer_timestamp")
+  outboundUrl        String?  @map("outbound_url")
+
+  hotel              Hotel    @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+
+  @@index([hotelId])
+  @@index([checkIn, checkOut, guestCount, roomCount])
+  @@index([normalizedTotalInr])
+  @@map("hotel_prices")
+}
+
+model SearchHistory {
+  id              String    @id @default(cuid())
+  userId          String?   @map("user_id")
+  searchSessionId String?   @map("search_session_id")
+  destination     String
+  checkInDate     DateTime  @map("check_in_date")
+  checkOutDate    DateTime  @map("check_out_date")
+  guests          Int       @default(2)
+  rooms           Int       @default(1)
+  stayType        String?   @map("stay_type")
+  offersDisplayed Int       @default(0) @map("offers_displayed")
+  eligibleOffers  Int       @default(0) @map("eligible_offers")
+  createdAt       DateTime  @default(now()) @map("created_at")
+
+  user         User?     @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([destination])
+  @@index([searchSessionId])
+  @@map("search_history")
+}
+
+model SavedHotel {
+  id              String   @id @default(cuid())
+  userId          String   @map("user_id")
+  hotelId         String   @map("hotel_id")
+  providerId      String?  @map("provider_id")
+  providerHotelId String?  @map("provider_hotel_id")
+  hotelSnapshot   Json?    @map("hotel_snapshot")
+  savedAt         DateTime @default(now()) @map("saved_at")
+
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hotel   Hotel?   @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, hotelId])
+  @@index([userId, savedAt])
+  @@map("saved_hotels")
+}
+
+model BookingReferral {
+  id                  String   @id @default(cuid())
+  userId              String?  @map("user_id")
+  anonymousSessionId  String?  @map("anonymous_session_id")
+  searchSessionId     String?  @map("search_session_id")
+  hotelId             String   @map("hotel_id")
+  providerId          String   @map("provider_id")
+  providerHotelId     String   @map("provider_hotel_id")
+  offerId             String?  @map("offer_id")
+  bookingProvider     String   @map("booking_provider")
+  roomType            String?  @map("room_type")
+  originalPrice       Float?   @map("original_price")
+  totalPriceInr       Int?     @map("total_price_inr")
+  updatedPriceInr     Int?     @map("updated_price_inr")
+  priceChanged        Boolean  @default(false) @map("price_changed")
+  currency            String   @default("INR")
+  checkIn             String?  @map("check_in")
+  checkOut            String?  @map("check_out")
+  outboundUrl         String?  @map("outbound_url")
+  redirectStatus      String   @default("REDIRECT_UNAVAILABLE") @map("redirect_status")
+  isConfirmedBooking  Boolean  @default(false) @map("is_confirmed_booking")
+  confirmedCommission Float?   @map("confirmed_commission")
+  status              String   @default("Outbound Referral Logged")
+  createdAt           DateTime @default(now()) @map("created_at")
+
+  user                User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  hotel               Hotel?   @relation(fields: [hotelId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([hotelId])
+  @@index([providerId, createdAt])
+  @@index([searchSessionId])
+  @@map("booking_referrals")
+}
+
+model AnalyticsEvent {
+  id                 String   @id @default(cuid())
+  eventType          String   @map("event_type")
+  searchSessionId    String?  @map("search_session_id")
+  anonymousSessionId String?  @map("anonymous_session_id")
+  userId             String?  @map("user_id")
+  hotelId            String?  @map("hotel_id")
+  providerId         String?  @map("provider_id")
+  offerId            String?  @map("offer_id")
+  metadata           Json     @default("{}")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  @@index([eventType, createdAt])
+  @@index([searchSessionId])
+  @@map("analytics_events")
+}
+
+model AIRecommendation {
+  id                 String   @id @default(cuid())
+  userId             String?  @map("user_id")
+  recommendationType String   @map("recommendation_type")
+  destination        String
+  queryPrompt        String?  @map("query_prompt")
+  recommendationData Json     @map("recommendation_data")
+  providerUsed       String   @default("none") @map("provider_used")
+  isFallback         Boolean  @default(false) @map("is_fallback")
+  createdAt          DateTime @default(now()) @map("created_at")
+
+  user               User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([destination])
+  @@map("ai_recommendations")
+}
+
+model AIConversation {
+  id             String                  @id
+  userId         String?                 @map("user_id")
+  state          Json                    @default("{}")
+  lastActivityAt DateTime                @default(now()) @map("last_activity_at")
+  expiresAt      DateTime                @map("expires_at")
+  createdAt      DateTime                @default(now()) @map("created_at")
+  updatedAt      DateTime                @updatedAt @map("updated_at")
+
+  user           User?                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  messages       AIConversationMessage[]
+
+  @@index([userId, lastActivityAt])
+  @@index([expiresAt])
+  @@map("ai_conversations")
+}
+
+model AIConversationMessage {
+  id                    String         @id @default(cuid())
+  conversationId        String         @map("conversation_id")
+  role                  String
+  content               String
+  extractedRequirements Json?          @map("extracted_requirements")
+  hotelIds              Json           @default("[]") @map("hotel_ids")
+  createdAt             DateTime       @default(now()) @map("created_at")
+
+  conversation          AIConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@map("ai_conversation_messages")
+}
+
+model RevokedToken {
+  id        String   @id @default(cuid())
+  jti       String   @unique
+  userId    String?  @map("user_id")
+  expiresAt DateTime @map("expires_at")
+  revokedAt DateTime @default(now()) @map("revoked_at")
+
+  @@index([expiresAt])
+  @@index([userId])
+  @@map("revoked_tokens")
+}

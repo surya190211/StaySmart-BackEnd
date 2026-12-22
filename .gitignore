@@ -1,0 +1,33 @@
+# Environment secrets (NEVER commit .env; preserve .env.example)
+.env
+.env.*
+*.env
+*.env.*
+!.env.example
+
+# Dependencies & caches
+node_modules/
+.npm/
+.cache/
+.eslintcache
+
+# Generated build output, coverage & logs
+dist/
+build/
+coverage/
+logs/
+*.log
+.tmp/
+tmp/
+*.tmp
+*.bak
+*.sql.gz
+*.zip
+*.exe
+
+# OS & IDE metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/

@@ -18,6 +18,7 @@ import { sanitizeUser, store } from '../db/store.js';
 import { requireAuth } from '../middleware/authMiddleware.js';
 import { authLimiter } from '../middleware/rateLimiter.js';
 import { env } from '../config/env.js';
+import { sendPasswordResetEmail } from '../utils/mailer.js';
 
 const router = Router();
 router.use(authLimiter);
@@ -108,13 +109,6 @@ router.post('/refresh', async (req, res, next) => {
       });
     }
 
-    if (await store.isTokenRevokedAsync(payload.jti, payload.sub, payload.iat)) {
-      return res.status(401).json({
-        error: 'Refresh token has been revoked. Please sign in again.',
-        code: 'TOKEN_REVOKED',
-      });
-    }
-
     const user = await store.findUserById(payload.sub);
     if (!user) {
       return res.status(401).json({
@@ -123,8 +117,20 @@ router.post('/refresh', async (req, res, next) => {
       });
     }
 
-    // Rotate refresh token: revoke old refresh token JTI before issuing new pair
-    await store.revokeToken(payload.jti, payload.exp, payload.sub);
+    // Atomically verify & consume refresh token JTI before issuing a new token pair
+    const consumed = await store.consumeRefreshTokenOnce({
+      jti: payload.jti,
+      userId: payload.sub,
+      issuedAtSec: payload.iat,
+      expEpochSec: payload.exp,
+    });
+    if (!consumed) {
+      return res.status(401).json({
+        error: 'Refresh token has been revoked. Please sign in again.',
+        code: 'TOKEN_REVOKED',
+      });
+    }
+
     const token = signAccessToken(user);
     const refreshToken = signRefreshToken(user);
 
@@ -183,20 +189,26 @@ router.post('/forgot-password', async (req, res, next) => {
   try {
     const { email } = forgotPasswordSchema.parse(req.body);
     const user = await store.findUserByEmail(email);
+    const genericMessage =
+      'If an account exists for that email, password reset instructions have been sent.';
 
     if (!user) {
-      return res.json({
-        message: 'If an account exists for that email, a password reset link has been generated.',
-      });
+      return res.json({ message: genericMessage });
     }
 
     const { rawToken, tokenHash } = generateResetToken();
     const expiresAt = new Date(Date.now() + 15 * 60 * 1000);
     await store.createPasswordResetToken({ userId: user.id, tokenHash, expiresAt });
 
+    // Dispatch asynchronously so SMTP latency or send errors never reveal registered emails
+    void sendPasswordResetEmail({ to: user.email, resetToken: rawToken }).catch(() => {
+      console.error('[StaySmart Mail Error] Password reset email dispatch failed.');
+    });
+
+    const exposeDevToken = env.exposeDevResetToken === true && env.nodeEnv !== 'production';
     return res.json({
-      message: 'If an account exists for that email, a password reset token has been generated (expires in 15 minutes).',
-      ...(env.nodeEnv === 'development' || env.nodeEnv === 'test' ? { devResetToken: rawToken } : {}),
+      message: genericMessage,
+      ...(exposeDevToken ? { devResetToken: rawToken } : {}),
     });
   } catch (err) {
     return next(err);
@@ -216,8 +228,6 @@ router.post('/reset-password', async (req, res, next) => {
         code: 'INVALID_RESET_TOKEN',
       });
     }
-
-    await store.revokeAllUserTokensBefore(updatedUserId);
 
     return res.json({
       message: 'Your password has been updated. You may now sign in with your new password.',

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
-import { env } from './config/env.js';
+import { env, parseTrustProxy } from './config/env.js';
 import { generalLimiter } from './middleware/rateLimiter.js';
 import { errorHandler, notFoundHandler } from './middleware/errorMiddleware.js';
 import healthRoutes from './routes/healthRoutes.js';
@@ -16,6 +16,8 @@ import { adminAnalyticsRouter, publicAnalyticsRouter } from './routes/analyticsR
 
 export function createApp() {
   const app = express();
+  const trustProxyHops = parseTrustProxy(env.trustProxy);
+  app.set('trust proxy', trustProxyHops > 0 ? trustProxyHops : false);
 
   app.use(helmet());
   app.use(

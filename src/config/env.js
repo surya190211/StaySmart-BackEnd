@@ -35,6 +35,24 @@ if (isProd) {
 export const SUPPORTED_HOTEL_PROVIDERS = ['hotelbeds', 'amadeus', 'expedia_rapid', 'hostel_specialist'];
 const VALID_MODES = new Set(['test', 'production']);
 
+export function parseTrustProxy(rawValue) {
+  if (rawValue === undefined || rawValue === null) return 0;
+  if (typeof rawValue === 'number') {
+    if (Number.isInteger(rawValue) && rawValue >= 0) return rawValue;
+    throw new Error(
+      `Invalid TRUST_PROXY value "${rawValue}". TRUST_PROXY must be a non-negative whole number of proxy hops (0 or unset for off). Never use "true".`
+    );
+  }
+  const trimmed = String(rawValue).trim();
+  if (trimmed === '') return 0;
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(
+      `Invalid TRUST_PROXY value "${trimmed}". TRUST_PROXY must be a non-negative whole number of proxy hops (0 or unset for off). Never use "true".`
+    );
+  }
+  return Number(trimmed);
+}
+
 const configuredProvidersRaw =
   process.env.HOTEL_PROVIDERS || process.env.HOTEL_PROVIDER || '';
 
@@ -44,6 +62,7 @@ export const env = {
   isProd,
   hasDotEnvFile,
   envFilePath,
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY),
   databaseUrl: process.env.DATABASE_URL || '',
   jwtSecret:
     process.env.JWT_SECRET ||
@@ -53,6 +72,15 @@ export const env = {
     'staysmart-dev-only-refresh-secret-change-before-production',
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '7d',
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',
+  exposeDevResetToken: process.env.EXPOSE_DEV_RESET_TOKEN === 'true',
+  smtp: {
+    host: (process.env.SMTP_HOST || '').trim(),
+    port: Number(process.env.SMTP_PORT) || 587,
+    secure: process.env.SMTP_SECURE === 'true',
+    user: (process.env.SMTP_USER || '').trim(),
+    pass: (process.env.SMTP_PASS || '').trim(),
+    from: (process.env.SMTP_FROM || '').trim(),
+  },
   aiProvider: (process.env.AI_PROVIDER || 'none').toLowerCase(),
   geminiApiKey: process.env.GEMINI_API_KEY || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
@@ -151,6 +179,28 @@ export function validateEnvironment(targetEnv = env) {
     warnings.push(
       'HOTEL_PROVIDERS is empty. Hotel search endpoints will return HTTP 503 PROVIDER_NOT_CONFIGURED until real credentials (e.g. HOTEL_PROVIDERS=hotelbeds) are configured.'
     );
+  }
+
+  if (targetEnv.isProd || targetEnv.nodeEnv === 'production') {
+    const smtp = targetEnv.smtp || {};
+    const missingSmtp = [];
+    if (isPlaceholderCredential(smtp.host)) missingSmtp.push('SMTP_HOST');
+    if (isPlaceholderCredential(smtp.user)) missingSmtp.push('SMTP_USER');
+    if (isPlaceholderCredential(smtp.pass)) missingSmtp.push('SMTP_PASS');
+    if (isPlaceholderCredential(smtp.from)) missingSmtp.push('SMTP_FROM');
+    if (missingSmtp.length > 0) {
+      warnings.push(
+        `Missing or placeholder SMTP configuration in production (${missingSmtp.join(', ')}); password reset emails cannot be sent until configured.`
+      );
+    }
+  }
+
+  if (targetEnv.trustProxy !== undefined) {
+    try {
+      parseTrustProxy(targetEnv.trustProxy);
+    } catch (err) {
+      errors.push(err.message);
+    }
   }
 
   return {

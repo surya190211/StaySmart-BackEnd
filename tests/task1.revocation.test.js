@@ -32,6 +32,25 @@ function setupMockPostgres() {
   };
 
   prisma.revokedToken = {
+    create: async ({ data }) => {
+      if (state.failRevokeWrite) {
+        throw new Error('Simulated PostgreSQL revocation write error');
+      }
+      if (dbRevokedTokens.has(data.jti)) {
+        const err = new Error('Unique constraint failed on jti');
+        err.code = 'P2002';
+        throw err;
+      }
+      const record = {
+        id: `rev-${dbRevokedTokens.size + 1}`,
+        jti: data.jti,
+        userId: data.userId ?? null,
+        expiresAt: data.expiresAt,
+        revokedAt: data.revokedAt || new Date(),
+      };
+      dbRevokedTokens.set(data.jti, record);
+      return record;
+    },
     upsert: async ({ where, create, update }) => {
       if (state.failRevokeWrite) {
         throw new Error('Simulated PostgreSQL revocation write error');

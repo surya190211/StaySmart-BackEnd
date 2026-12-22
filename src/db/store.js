@@ -17,6 +17,7 @@ const fallbackAnalyticsEvents = [];
 const fallbackConversations = new Map(); // id -> { id, userId, state, lastActivityAt, expiresAt, createdAt, updatedAt, messages: [] }
 const revokedTokenJtis = new Map(); // jti -> expiresAtMs
 const userRevokedBeforeSec = new Map(); // userId -> epochSeconds
+const inFlightRefreshJtis = new Set();
 
 function pruneExpiredRevocations() {
   const now = Date.now();
@@ -133,7 +134,7 @@ export const store = {
     return { ...u, profile: fallbackProfiles.get(id) || null };
   },
 
-  async createUser({ fullName, email, hashedPassword, phoneNumber = null, role = 'user', dpdpConsentAt = new Date() }) {
+  async createUser({ fullName, email, hashedPassword, phoneNumber = null, role = 'user', dpdpConsentAt = null }) {
     ensureFallbackSeeded();
     const cleanEmail = email.trim().toLowerCase();
     if (usePostgres()) {
@@ -353,41 +354,112 @@ export const store = {
     return false;
   },
 
+  async consumeRefreshTokenOnce({ jti, userId = null, issuedAtSec = null, expEpochSec = null }) {
+    if (!jti) return false;
+    if (this.isTokenRevoked(jti, userId, issuedAtSec)) return false;
+    if (inFlightRefreshJtis.has(jti)) return false;
+
+    const expiresAtMs = expEpochSec ? expEpochSec * 1000 : Date.now() + 30 * 24 * 60 * 60 * 1000;
+    inFlightRefreshJtis.add(jti);
+    try {
+      if (usePostgres()) {
+        const prisma = getPrismaClient();
+        if (userId) {
+          const cutoffRow = await prisma.revokedToken.findUnique({
+            where: { jti: `user-cutoff:${userId}` },
+          });
+          if (cutoffRow) {
+            const cutoffSec = Math.floor(cutoffRow.revokedAt.getTime() / 1000);
+            userRevokedBeforeSec.set(userId, cutoffSec);
+            if (!issuedAtSec || issuedAtSec <= cutoffSec) return false;
+          }
+        }
+        try {
+          await prisma.revokedToken.create({
+            data: { jti, userId, expiresAt: new Date(expiresAtMs) },
+          });
+        } catch (err) {
+          if (err?.code === 'P2002') {
+            revokedTokenJtis.set(jti, expiresAtMs);
+            return false;
+          }
+          throw err;
+        }
+      }
+      revokedTokenJtis.set(jti, expiresAtMs);
+      return true;
+    } finally {
+      inFlightRefreshJtis.delete(jti);
+    }
+  },
+
   async createPasswordResetToken({ userId, tokenHash, expiresAt }) {
     ensureFallbackSeeded();
+    const now = new Date();
     if (usePostgres()) {
       const prisma = getPrismaClient();
-      return prisma.passwordResetToken.create({
-        data: { userId, tokenHash, expiresAt },
-      });
+      const [, created] = await prisma.$transaction([
+        prisma.passwordResetToken.updateMany({
+          where: { userId, usedAt: null },
+          data: { usedAt: now },
+        }),
+        prisma.passwordResetToken.create({
+          data: { userId, tokenHash, expiresAt },
+        }),
+      ]);
+      return created;
     }
-    const entry = { id: `rst-${Date.now()}`, userId, tokenHash, expiresAt, usedAt: null, createdAt: new Date() };
+    for (const existing of fallbackResetTokens.values()) {
+      if (existing.userId === userId && !existing.usedAt) {
+        existing.usedAt = now;
+      }
+    }
+    const entry = { id: `rst-${Date.now()}`, userId, tokenHash, expiresAt, usedAt: null, createdAt: now };
     fallbackResetTokens.set(tokenHash, entry);
     return entry;
   },
 
   async consumePasswordResetToken(tokenHash, newHashedPassword) {
     ensureFallbackSeeded();
+    const now = new Date();
+    const cutoffEpochSec = Math.floor(now.getTime() / 1000);
     if (usePostgres()) {
       const prisma = getPrismaClient();
       const record = await prisma.passwordResetToken.findUnique({ where: { tokenHash } });
-      if (!record || record.usedAt || record.expiresAt < new Date()) {
+      if (!record || record.usedAt || record.expiresAt < now) {
         return null;
       }
+      const cutoffJti = `user-cutoff:${record.userId}`;
+      const revExpiresAt = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
       await prisma.$transaction([
         prisma.user.update({ where: { id: record.userId }, data: { hashedPassword: newHashedPassword } }),
-        prisma.passwordResetToken.update({ where: { id: record.id }, data: { usedAt: new Date() } }),
+        prisma.passwordResetToken.update({ where: { id: record.id }, data: { usedAt: now } }),
+        prisma.revokedToken.upsert({
+          where: { jti: cutoffJti },
+          create: {
+            jti: cutoffJti,
+            userId: record.userId,
+            expiresAt: revExpiresAt,
+            revokedAt: new Date(cutoffEpochSec * 1000),
+          },
+          update: {
+            expiresAt: revExpiresAt,
+            revokedAt: new Date(cutoffEpochSec * 1000),
+          },
+        }),
       ]);
+      userRevokedBeforeSec.set(record.userId, cutoffEpochSec);
       return record.userId;
     }
 
     const record = fallbackResetTokens.get(tokenHash);
-    if (!record || record.usedAt || record.expiresAt < new Date()) return null;
+    if (!record || record.usedAt || record.expiresAt < now) return null;
     const user = fallbackUsers.get(record.userId);
     if (!user) return null;
     user.hashedPassword = newHashedPassword;
-    user.updatedAt = new Date();
-    record.usedAt = new Date();
+    user.updatedAt = now;
+    record.usedAt = now;
+    userRevokedBeforeSec.set(user.id, cutoffEpochSec);
     return user.id;
   },
 

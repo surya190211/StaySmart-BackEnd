@@ -16,7 +16,7 @@ export const registerSchema = z.object({
     .regex(/^(\+91[\s-]?)?[6-9]\d{9}$/, 'Please enter a valid Indian mobile number (+91 XXXXXXXXXX).')
     .optional()
     .or(z.literal('')),
-  dpdpConsent: z.boolean().optional().default(true),
+  dpdpConsent: z.boolean().optional().default(false),
 });
 
 export const loginSchema = z.object({
